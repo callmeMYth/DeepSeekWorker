@@ -1,0 +1,10 @@
+{
+  "Name": "DeepSeekWorker",
+  "Author": "DeepSeekWorker",
+  "Version": "1.0.0",
+  "Description": "Client-side AI farmhand worker for Stardew Valley 1.6+ multiplayer with non-intrusive background control.",
+  "UniqueID": "DeepSeekWorker.AiFarmhand",
+  "EntryDll": "DeepSeekWorker.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

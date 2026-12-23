@@ -1,0 +1,23 @@
+# Build outputs
+bin/
+obj/
+*.zip
+*.dll
+*.pdb
+
+# User runtime data & secrets (NEVER commit API keys or personal save memory!)
+config.json
+worker_memory.json
+character_profile.json
+token_usage.json
+wiki_cache.json
+logs/
+
+# IDE / OS files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
