@@ -95,6 +95,19 @@ public sealed class ModConfig
     /// <summary>Automatically export a sanitized Markdown bug diagnostic report to Mods/DeepSeekWorker/logs/ on unrecovered failures.</summary>
     public bool AutoExportBugReportOnFailure { get; set; } = true;
 
+    /// <summary>
+    /// Whether gold-spending actions (tool upgrades, buying seeds/rods/water mines) require explicit "a 同意" approval.
+    /// Default false (auto-execute directly &amp; announce cost in chat). Toggle anytime via "a 花钱审批 开/关".
+    /// </summary>
+    public bool RequireSpendingApproval { get; set; } = false;
+
+    /// <summary>
+    /// Enable autonomous play when idle: AI maintains personal progression goals (bundles, museum, tool upgrades,
+    /// mine push, fishing, socializing) and picks what to play on its own instead of standing idle.
+    /// Toggle anytime via "a 自主游玩 开/关".
+    /// </summary>
+    public bool EnableAutonomousPlay { get; set; } = true;
+
     /// <summary>Automatically water all dry crops on the Farm every sunny morning after waking up.</summary>
     public bool AutoWaterEveryMorning { get; set; } = true;
 

@@ -502,9 +502,9 @@ public sealed class FarmSkill : IBotTask
         bool indepCopy = _useIndependentZone;
         bool brewCopy = _preferBrewingCrops;
 
-        // STRICT SPENDING APPROVAL before buying seeds!
+        // Request spending approval or execute directly when RequireSpendingApproval is off!
         string zoneLabel = indepCopy ? "独立种植区" : "农场";
-        ctx.Spending.RequestApproval(
+        bool autoGo = ctx.Spending.RequestApproval(
             purpose: $"去皮埃尔杂货店购买 {capturedQty} 粒【{choice.NameZh}】({choice.ReasonZh})回{zoneLabel}种植（生长{choice.GrowDays}天，距换季剩{daysLeft}天）",
             costGold: totalCost,
             resourceStatus: "背包目前无当季种子",
@@ -521,6 +521,9 @@ public sealed class FarmSkill : IBotTask
             ctx: ctx);
 
         _donePlant = true;
+        if (autoGo)
+            return TaskTickResult.Completed($"正在直接去皮埃尔店买 {capturedQty} 粒【{choice.NameZh}】回{zoneLabel}种地");
+
         if (_mode == FarmMode.Plant)
             return TaskTickResult.Completed($"已请示是否购买 {capturedQty} 粒【{choice.NameZh}】（{totalCost}g），等待回复 {ctx.Config.TriggerPrefix} 同意");
 

@@ -27,15 +27,29 @@ public sealed class SpendingGuard
     public bool HasPending => _pending != null;
 
     /// <summary>
-    /// Register a spending request and broadcast a clear approval prompt to the players.
+    /// Either auto-executes the gold-spending task directly (when <see cref="ModConfig.RequireSpendingApproval"/> is false, default)
+    /// OR registers a pending request waiting for "a 同意 / a 拒绝".
+    /// Returns <c>true</c> if auto-executed immediately, <c>false</c> if waiting for manual approval.
     /// </summary>
-    public void RequestApproval(
+    public bool RequestApproval(
         string purpose,
         int costGold,
         string resourceStatus,
         Func<IBotTask> createApprovedTask,
         BotContext ctx)
     {
+        int balance = Game1.player?.Money ?? 0;
+
+        if (!ctx.Config.RequireSpendingApproval)
+        {
+            _pending = null;
+            IBotTask approvedTask = createApprovedTask();
+            ctx.Tasks.PrependTasks(new[] { (approvedTask, (SavedPlanStep?)null) }, ctx);
+            ctx.Logger?.Log("Spend", "AutoExecuted", $"{purpose} ({costGold}g, bal={balance}g)", approvedTask.Summary);
+            ctx.Notify($"准备直接去办：{purpose}（预计花费 {costGold:N0}g，当前余额 {balance:N0}g）", false);
+            return true;
+        }
+
         _pending = new PendingSpendRequest
         {
             Id = Guid.NewGuid().ToString("N")[..6],
@@ -45,7 +59,6 @@ public sealed class SpendingGuard
             CreatedAtUtc = DateTime.UtcNow
         };
 
-        int balance = Game1.player?.Money ?? 0;
         string prefix = ctx.Config.TriggerPrefix;
         string msg =
             $"请示花钱：{purpose}，需要花费 {costGold:N0}g（当前余额 {balance:N0}g，{resourceStatus}）。" +
@@ -53,6 +66,7 @@ public sealed class SpendingGuard
 
         // Always speak in chat when asking permission to spend money!
         ctx.Notify(msg, true);
+        return false;
     }
 
     /// <summary>Approve the current pending spending request and return the task to execute.</summary>

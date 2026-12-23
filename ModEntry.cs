@@ -43,12 +43,16 @@ public sealed class ModEntry : Mod
     private DeepSeekClient? _brain;
     private BotContext? _botContext;
 
-    // Morning briefing, concise evening summary & idle auto-accompany-mine trackers
+    // Morning briefing, concise evening summary, idle auto-accompany-mine & autonomous self-play trackers
     private int _lastMorningBriefingDayKey = -1;
     private int _lastEveningSummaryDayKey = -1;
     private int _mineAccompanyCheckTicks;
     private DateTime _lastAutoMineAccompanyUtc = DateTime.MinValue;
     private bool _userExplicitlyStoppedMineFollow;
+    private int _idleAutonomousTicks;
+    private int _autonomousDecisionsToday;
+    private DateTime _lastAutonomousDecisionUtc = DateTime.MinValue;
+    private const int MaxAutonomousDecisionsPerDay = 4;
 
     // Autonomous failure-recovery circuit breaker state (prevents loops & runaway token burn)
     private const double RecoveryCooldownSeconds = 20.0;
@@ -173,6 +177,8 @@ public sealed class ModEntry : Mod
         _lastMorningBriefingDayKey = -1;
         _lastEveningSummaryDayKey = -1;
         _userExplicitlyStoppedMineFollow = false;
+        _idleAutonomousTicks = 0;
+        _autonomousDecisionsToday = 0;
         _morningAutoWaterDelayTicks = -1;
         _sessionLogger?.ResetDailyCounters();
         _sessionLogger?.Log("Session", "SaveLoaded", $"Role={(Context.IsMainPlayer ? "Host" : "Farmhand")}");
@@ -198,6 +204,8 @@ public sealed class ModEntry : Mod
         _reflexGuard?.Reset();
         ResetAutoRecoveryState();
         _userExplicitlyStoppedMineFollow = false;
+        _idleAutonomousTicks = 0;
+        _autonomousDecisionsToday = 0;
         _sessionLogger?.ResetDailyCounters();
         _sessionLogger?.Log("Session", "DayStarted", WorldSnapshot.FormatDateSummary());
         if (_workerMemory != null)
@@ -375,6 +383,9 @@ public sealed class ModEntry : Mod
             TryAutoAccompanyMinerIfIdle();
         }
 
+        // 2.9 Autonomous self-play when idle: instead of standing idle forever, pick a fun goal-driven activity!
+        TickAutonomousIdlePlay();
+
         // 3. Process incoming chat commands with per-tick flood guard so rapid bursts NEVER freeze the game thread!
         int handledCommandsThisTick = 0;
         IncomingChatCommand? latestCmd = null;
@@ -430,6 +441,7 @@ public sealed class ModEntry : Mod
 
         // Any fresh player command resets the autonomous failure-recovery counter & releases recovery holds
         ResetAutoRecoveryState();
+        _idleAutonomousTicks = 0;
 
         // === ZERO-TOKEN LOCAL FAST PATHS (saves API tokens & responds instantaneously) ===
         if (TryHandleZeroTokenCommand(body, cmd.SenderId, cmd.SenderName))
@@ -570,9 +582,47 @@ public sealed class ModEntry : Mod
             return true;
         }
 
-        if (lower is "收集包" or "社区中心" or "献祭" or "bundles" or "bundle")
+        if (lower is "收集包" or "社区中心" or "bundles" or "bundle")
         {
             NotifyUser(GameAdvisor.BuildBundlesQueryReport(_workerMemory), forceSpeak: true);
+            return true;
+        }
+
+        if (lower is "交收集包" or "收集包献祭" or "献祭" or "去社区中心" or "deliverbundles")
+        {
+            var bundleTask = new DeliverBundlesSkill();
+            _taskQueue.CancelAll(_botContext, bundleTask);
+            NotifyUser($"收到，{bundleTask.Summary}", forceSpeak: false);
+            return true;
+        }
+
+        if (lower is "敲晶球" or "砸晶球" or "捐博物馆" or "博物馆" or "去博物馆" or "geode" or "museum")
+        {
+            var museumTask = new GeodeAndMuseumSkill();
+            _taskQueue.CancelAll(_botContext, museumTask);
+            NotifyUser($"收到，{museumTask.Summary}", forceSpeak: false);
+            return true;
+        }
+
+        if (lower is "送礼" or "生日送礼" or "送礼物" or "gift")
+        {
+            var giftTask = new SocializeSkill(SocialMode.BirthdayGift);
+            _taskQueue.CancelAll(_botContext, giftTask);
+            NotifyUser($"收到，{giftTask.Summary}", forceSpeak: false);
+            return true;
+        }
+
+        if (lower is "逛酒吧" or "去酒吧" or "社交" or "逛街" or "聊天" or "social" or "saloon")
+        {
+            var socialTask = new SocializeSkill(SocialMode.TownHangout);
+            _taskQueue.CancelAll(_botContext, socialTask);
+            NotifyUser($"收到，{socialTask.Summary}", forceSpeak: false);
+            return true;
+        }
+
+        if (lower is "目标" or "小目标" or "我的目标" or "goals")
+        {
+            NotifyUser(_workerMemory?.FormatPersonalGoalsSummary() ?? "目标未就绪", forceSpeak: true);
             return true;
         }
 
@@ -1331,12 +1381,52 @@ public sealed class ModEntry : Mod
                 return true;
             }
 
+            case "花钱审批":
+            case "花钱审核":
+            case "审批":
+            case "spendapproval":
+            {
+                if (parts.Length >= 2)
+                {
+                    string v = parts[1].ToLowerInvariant();
+                    _config.RequireSpendingApproval = v is "on" or "true" or "1" or "开" or "开启";
+                }
+                else
+                {
+                    _config.RequireSpendingApproval = !_config.RequireSpendingApproval;
+                }
+                Helper.WriteConfig(_config);
+                NotifyUser($"花钱前人工审批已{(_config.RequireSpendingApproval ? "开启(花钱前先发请示等 a 同意)" : "关闭(升级工具/买种子/买鱼竿/敲晶球直接办理并报备花销)")}", forceSpeak: true);
+                return true;
+            }
+
+            case "自主游玩":
+            case "自己玩":
+            case "自由活动":
+            case "autoplay":
+            {
+                if (parts.Length >= 2)
+                {
+                    string v = parts[1].ToLowerInvariant();
+                    _config.EnableAutonomousPlay = v is "on" or "true" or "1" or "开" or "开启";
+                }
+                else
+                {
+                    _config.EnableAutonomousPlay = !_config.EnableAutonomousPlay;
+                }
+                _userExplicitlyStoppedMineFollow = false;
+                _idleAutonomousTicks = 0;
+                Helper.WriteConfig(_config);
+                NotifyUser($"空闲自主游玩已{(_config.EnableAutonomousPlay ? "开启(空闲时会结合小目标和天气自己找事玩)" : "关闭(干完活原地待命)")}", forceSpeak: true);
+                return true;
+            }
+
             case "help":
             case "帮助":
             {
                 string p = _config.TriggerPrefix;
                 NotifyUser(
-                    $"前缀[{p}] 0Token指令: 建议 / 种什么 / 生日 / 任务 / 收集包 / 报bug / 话量 / 自动陪矿 / 吃/喝 <食物> / 允许吃 <食物> / 施肥 / 背包 / 合成 <物品> / 赚钱计划 / 酿酒 / 日程 / 复盘 / 过来 / 保护我 / 回家 / 停 / 计划 / 推矿 / 避怪 / 多环境钓鱼 / 整理箱子 / 鸡舍 / 巡游采集 / 升级工具 / 同意 / 拒绝 / token",
+                    $"前缀[{p}] 0Token指令: 建议 / 种什么 / 生日 / 任务 / 收集包 / 交收集包 / 敲晶球 / 捐博物馆 / 送礼 / 逛酒吧 / 目标 / 自主游玩 / 花钱审批 / 自动陪矿 / 报bug / 话量 / 吃/喝 <食物> / 施肥 / 背包 / 合成 <物品> / 赚钱计划 / 酿酒 / 日程 / 复盘 / 过来 / 保护我 / 回家 / 停 / 推矿 / 多环境钓鱼 / 整理箱子 / 鸡舍 / 巡游采集 / 升级工具 / token",
                     forceSpeak: true);
                 return true;
             }
@@ -2046,6 +2136,104 @@ public sealed class ModEntry : Mod
         _taskQueue.Enqueue(escort, null, _botContext);
         _sessionLogger?.Log("Companion", "AutoMineEscort", $"Auto-accompanying {minerMate.Name} in Mine", escort.Summary);
         NotifyUser($"看到 {minerMate.Name} 下矿洞啦，我自动过去陪你打怪护航（不用我就发 {_config.TriggerPrefix} 停）~", forceSpeak: false);
+    }
+
+    private void TickAutonomousIdlePlay()
+    {
+        if (!_config.EnableAutonomousPlay || _userExplicitlyStoppedMineFollow || _taskQueue == null || _botContext == null || _workerMemory == null)
+            return;
+
+        if (!_taskQueue.IsIdle || !Context.IsWorldReady || Game1.player == null ||
+            Game1.eventUp || Game1.globalFade || Game1.activeClickableMenu != null ||
+            Game1.player.isInBed.Value || (_spendingGuard?.HasPending == true) || (_brain?.IsThinking == true))
+        {
+            _idleAutonomousTicks = 0;
+            return;
+        }
+
+        // Only start new autonomous excursions during daytime / early evening (7:30 - 21:30)
+        if (Game1.timeOfDay < 730 || Game1.timeOfDay >= 2130)
+        {
+            _idleAutonomousTicks = 0;
+            return;
+        }
+
+        // Require healthy HP & stamina before going off on a self-chosen adventure
+        if ((Game1.player.maxHealth > 0 && (float)Game1.player.health / Game1.player.maxHealth < 0.55f) ||
+            Game1.player.Stamina < 35f)
+        {
+            _idleAutonomousTicks = 0;
+            return;
+        }
+
+        _idleAutonomousTicks++;
+        if (_idleAutonomousTicks < 2100) // ~35 seconds idle before self-picking an activity
+            return;
+
+        if (_autonomousDecisionsToday >= MaxAutonomousDecisionsPerDay)
+            return;
+        if ((DateTime.UtcNow - _lastAutonomousDecisionUtc).TotalSeconds < 150.0)
+            return;
+
+        _idleAutonomousTicks = 0;
+        _lastAutonomousDecisionUtc = DateTime.UtcNow;
+        _autonomousDecisionsToday++;
+
+        // Fast 0-token high-priority personal milestones first!
+        if (Game1.player.toolBeingUpgraded.Value != null &&
+            Game1.player.daysLeftForToolUpgrade.Value <= 0 &&
+            Game1.timeOfDay >= 900 && Game1.timeOfDay < 1550)
+        {
+            var pickup = new UpgradeToolSkill("auto", approvedToSpend: true);
+            _taskQueue.Enqueue(pickup, null, _botContext);
+            _sessionLogger?.Log("AutoPlay", "ZeroTokenPick", "Picking up finished tool at Clint's", pickup.Summary);
+            NotifyUser("我升级的工具做好啦，趁着现在闲着我去铁匠铺免费领回来~", forceSpeak: false);
+            return;
+        }
+
+        // Use DeepSeek (reusing cached System Prompt + Tools Schema!) to choose ONE fun goal-driven activity!
+        if (_brain == null || string.IsNullOrWhiteSpace(_config.ApiKey))
+            return;
+
+        string goalsText = _workerMemory.FormatPersonalGoalsSummary();
+        string snapshotJson = WorldSnapshot.BuildCompactJson(
+            "空闲自主决策中",
+            _spendingGuard?.CurrentPending,
+            _workerMemory,
+            null);
+
+        _brain.TryStartAutonomousDecisionAsync(
+            goalsText,
+            Game1.player.UniqueMultiplayerID,
+            Game1.player.Name ?? "AI",
+            snapshotJson,
+            result => EnqueueMainThread(() => ApplyAutonomousPlayResult(result)));
+    }
+
+    private void ApplyAutonomousPlayResult(BrainPlanResult result)
+    {
+        if (_botContext == null || _taskQueue == null)
+            return;
+
+        if (!string.IsNullOrEmpty(result.TokenMilestoneAlert))
+            NotifyUser(result.TokenMilestoneAlert, forceSpeak: true);
+
+        if (!result.Success || result.Tasks.Count == 0)
+            return;
+
+        // If player already assigned a task or curfew hit while thinking, politely yield!
+        if (!_taskQueue.IsIdle || !Context.IsWorldReady || Game1.player == null || Game1.player.isInBed.Value || Game1.timeOfDay >= _config.CurfewTime - 40)
+            return;
+
+        IBotTask chosen = result.Tasks[0];
+        SavedPlanStep? spec = result.TaskSpecs.Count > 0 ? result.TaskSpecs[0] : null;
+        _taskQueue.Enqueue(chosen, spec, _botContext);
+        _sessionLogger?.Log("AutoPlay", "Chosen", result.ChatReply ?? chosen.Summary, chosen.Summary);
+
+        string msg = !string.IsNullOrWhiteSpace(result.ChatReply)
+            ? $"{result.ChatReply} ({chosen.Summary})"
+            : $"趁着现在有空，我自己先去玩：{chosen.Summary}~";
+        NotifyUser(msg, forceSpeak: false);
     }
 
     private void TryScheduleMorningAutoWater()

@@ -19,6 +19,7 @@ public sealed class BrainPlanResult
     public bool CancelExisting { get; init; }
     public bool AppendToExisting { get; init; }
     public bool IsAutoRecovery { get; init; }
+    public bool IsAutonomousPlay { get; init; }
     public string? RecoveryFailedTaskSummary { get; init; }
     public string? RecoveryFailureReason { get; init; }
     public string? ChatReply { get; init; }
@@ -49,11 +50,11 @@ public sealed class DeepSeekClient
         "5. If missing a tool (e.g. no FishingRod or Weapon in State.tools), call acquire_tool first (ONLY takes back our own recorded tools from our Personal Tool Chest—never touches other players' tools—or gets Willy's free Bamboo Pole / Marlon's Rusty Sword). For fishing across multiple waters (Mountain/Beach/Forest/Town), call fish with location='multi' (automatically chases fishing treasure chests!). If asked to blast fish or buy water mines from Willy (BlastFishing mod), call blast_fish (buys >=30 water mines with spending permission first, rotates across water environments or uses the specified map, and sweeps up all dropped fish).\n" +
         "6. If asked to farm / plant / water / harvest crops, call farm (set use_independent_zone=true when asked to reclaim/plant in an independent area with optimal seasonal seeds). If asked to craft more fertilizer and fertilize tilled soil on the Farm, call fertilize_farm! Harvested crops are stored in the dedicated Crop Chest by default (sell_harvest=false unless the player explicitly asks to sell crops). Buying seeds always asks spending permission first. If asked to set up diversified money-making plans (e.g. brewing wine/kegs, feeding chickens/animals, independent-zone reclamation & optimal planting, and adding them to the AI's daily routine checklist), call money_plan! Call brew_artisan specifically for building/operating Kegs, Preserves Jars, Mayonnaise Machines, Cheese Presses, or Dehydrators in the independent workshop zone. Call manage_schedule to view/add/remove/clear/run the AI's persistent daily schedule checklist. If asked to clear farm debris (stones, twigs, weeds, stumps), call clear_farm. If asked to tend Coops/Barns/chickens/cows/animals (pet, hay from Silo OR player chests, eggs, milk, truffles), call care_animals. If asked to forage wild natural crops/berries/spring onions/shells/artifact spots across the valley (strictly skips home farm planted crops so player XP is never stolen), call wild_forage.\n" +
         "7. Use deposit_chests to put OUR OWN bag items into chests (mode='crops' / 'store_own_tools' / 'retrieve_own_tools' / 'general'). When asked to SORT/ORGANIZE/CATEGORIZE items across the players' chests (separating Materials, Crops, Food, Fish, Tools/Gear, Misc into different chests near the Workbench), call organize_chests! If asked to CRAFT any item (auto-hunting ingredients from chests or gathering basic resources, crafting at the Workbench with its 3x3 linked chests, and automatically placing money-zone facilities like Kegs/Preserves Jars/Mayonnaise Machines/Sprinklers/Scarecrows/Chests/Tappers into the independent Farm zone), call craft_item! If asked to auto-equip/match missing facilities for the independent money zone at the Workbench, call equip_money_zone! If no dedicated chest exists yet, call build_chest.\n" +
-        "8. If asked to upgrade tools, call plan_tool_upgrade (auto pulls existing bars/ores/coal from general Farm chests, mines missing ores/coal, crafts/uses Furnaces to smelt bars, fishes to earn missing gold, and ALWAYS asks player permission before paying Clint; if blocked by prerequisites like locked Mines or missing Furnace recipe, it outputs clear multi-step manual instructions). Call earn_money when asked to make money.\n" +
+        "8. If asked to upgrade tools, call plan_tool_upgrade (auto pulls existing bars/ores/coal from general Farm chests, mines missing ores/coal, crafts/uses Furnaces to smelt bars, fishes to earn missing gold, and executes upgrades directly unless RequireSpendingApproval is enabled). Call earn_money when asked to make money. Call deliver_bundles to bring ready items from bag/chests to the Community Center bundles! Call geode_and_museum to crack geodes at Clint's Blacksmith and donate artifacts/minerals + claim rewards at the Museum! Call socialize to deliver birthday gifts or hang out & chat with Pelican Town villagers (e.g. evening Saloon).\n" +
         "9. If asked to gather materials that cannot be gathered automatically (rare/event/boss/festival items or locked areas), explain clearly in concise numbered Chinese steps (1/2/3) how the human player can obtain them or unlock the prerequisite so the AI can continue.\n" +
         "10. If the player says come here / 过来 / 找我, call come_to_player. If asked to protect/guard/escort a player from monsters (e.g. '保护我', '保护抱抱', '陪她下矿别让怪打她', '当保镖'), call protect_player (follows across maps & mine floors and proactively intercepts/slays all nearby monsters!). If the player says go home / 回家, call return_home immediately.\n" +
         "11. If unsure about game mechanics/fish/crops/material sources, call lookup_info first (use_wiki=true if needed).\n" +
-        "12. Supported map names: Farm, Home, BusStop, Town, Beach, FishShop, Mountain, Backwoods, Mine, Forest, Woods, SeedShop, Blacksmith, Desert.";
+        "12. Supported map names: Farm, Home, BusStop, Town, Beach, FishShop, Mountain, Backwoods, Mine, Forest, Woods, SeedShop, Blacksmith, Desert, CommunityCenter, ArchaeologyHouse, Saloon.";
 
     // Fixed static Tools Schema placed right after system prompt for prompt-cache stability!
     private static readonly JArray StaticToolsSchema = BuildStaticToolsSchema();
@@ -684,6 +685,156 @@ public sealed class DeepSeekClient
         return finalResult;
     }
 
+    /// <summary>
+    /// Low-token autonomous self-play decision when idle:
+    /// Reuses the EXACT same StaticSystemPrompt + StaticToolsSchema prefix (high Prompt Cache hit!),
+    /// feeds the AI's live personal progression goals + opportunities + WorldSnapshot,
+    /// and lets DeepSeek decide ONE fun/valuable thing to go play on its own like a real co-op friend!
+    /// Cancelled immediately if the player sends any command.
+    /// </summary>
+    public bool TryStartAutonomousDecisionAsync(
+        string personalGoalsText,
+        long localPlayerId,
+        string localPlayerName,
+        string worldSnapshotJson,
+        Action<BrainPlanResult> onCompleted)
+    {
+        if (IsThinking)
+            return false;
+
+        int myGen = Interlocked.Increment(ref _requestGeneration);
+        CancellationToken ct;
+
+        lock (_ctsLock)
+        {
+            try
+            {
+                _activeCts?.Cancel();
+                _activeCts?.Dispose();
+            }
+            catch { }
+
+            _activeCts = new CancellationTokenSource(TimeSpan.FromSeconds(28));
+            ct = _activeCts.Token;
+        }
+
+        Interlocked.Exchange(ref _isBusy, 1);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                BrainPlanResult res = await AutonomousPlayInternalAsync(
+                    personalGoalsText, localPlayerId, localPlayerName, worldSnapshotJson, ct);
+                if (Volatile.Read(ref _requestGeneration) == myGen && !ct.IsCancellationRequested)
+                    onCompleted(res);
+            }
+            catch (OperationCanceledException)
+            {
+                _monitor.Log($"[DeepSeekClient] Autonomous play request superseded/cancelled (gen={myGen}).", LogLevel.Trace);
+            }
+            catch (Exception ex)
+            {
+                if (Volatile.Read(ref _requestGeneration) == myGen && !ct.IsCancellationRequested)
+                    _monitor.Log($"[DeepSeekClient] Autonomous play error: {ex.Message}", LogLevel.Warn);
+            }
+            finally
+            {
+                if (Volatile.Read(ref _requestGeneration) == myGen)
+                    Interlocked.Exchange(ref _isBusy, 0);
+            }
+        });
+
+        return true;
+    }
+
+    private async Task<BrainPlanResult> AutonomousPlayInternalAsync(
+        string personalGoalsText,
+        long localPlayerId,
+        string localPlayerName,
+        string snapshotJson,
+        CancellationToken ct)
+    {
+        ModConfig cfg = _getConfig();
+        if (string.IsNullOrWhiteSpace(cfg.ApiKey))
+            return new BrainPlanResult { Success = false, IsAutonomousPlay = true };
+
+        string primaryEndpoint = ResolveChatCompletionsEndpoint(cfg.BaseUrl);
+        var messages = new JArray
+        {
+            new JObject { ["role"] = "system", ["content"] = StaticSystemPrompt }
+        };
+
+        string prompt =
+            "[AUTONOMOUS-PLAY] You are currently idle in Stardew Valley co-op. Act like a real enthusiastic co-op friend who plays the game actively on your own!\n" +
+            $"Your current personal goals & live opportunities: {personalGoalsText}\n" +
+            "Pick ONE concrete, fun, high-value activity to go do right now by calling 1 matching action tool " +
+            "(e.g. deliver_bundles if bundle items are ready, geode_and_museum during 9:00-17:30 if geodes/donations exist, " +
+            "socialize for birthday gifts or evening Saloon hangout, plan_tool_upgrade if ready, mine to push floors/ores on lucky/rainy days, " +
+            "brew_artisan/fertilize_farm/care_animals/wild_forage/fish). NEVER call stop_work or return_home unless time >= 2200.\n" +
+            "Include ONE brief natural casual Chinese sentence (<=28 chars) telling your friend what you're off to do (like a real buddy, not a robot).\n" +
+            $"State:{snapshotJson}";
+
+        messages.Add(new JObject { ["role"] = "user", ["content"] = prompt });
+
+        var (ok, _, respText, _, _) = await SendChatCompletionWithFailoverAsync(cfg, primaryEndpoint, messages, ct);
+        if (!ok)
+            return new BrainPlanResult { Success = false, IsAutonomousPlay = true };
+
+        JObject respJson = JObject.Parse(respText);
+        string? milestoneAlert = null;
+        JToken? usage = respJson["usage"];
+        if (usage != null)
+        {
+            long promptTok = usage["prompt_tokens"]?.Value<long>() ?? 0;
+            long compTok = usage["completion_tokens"]?.Value<long>() ?? 0;
+            long totalTok = usage["total_tokens"]?.Value<long>() ?? (promptTok + compTok);
+            long cachedTok =
+                usage["prompt_cache_hit_tokens"]?.Value<long>()
+                ?? usage["prompt_tokens_details"]?["cached_tokens"]?.Value<long>()
+                ?? 0;
+            milestoneAlert = _tokenTracker.RecordUsage(promptTok, compTok, totalTok, cachedTok, cfg.TokenAlertInterval);
+        }
+
+        JToken? msg = respJson["choices"]?[0]?["message"];
+        JArray? toolCalls = msg?["tool_calls"] as JArray;
+        string content = msg?["content"]?.ToString()?.Trim() ?? string.Empty;
+
+        var plannedTasks = new List<IBotTask>();
+        var plannedSpecs = new List<SavedPlanStep?>();
+        var summaryParts = new List<string>();
+        bool cancelExisting = false;
+
+        if (toolCalls != null)
+        {
+            foreach (JToken tc in toolCalls)
+            {
+                string fnName = tc["function"]?["name"]?.ToString() ?? string.Empty;
+                if (fnName is "stop_work" or "append_plan" or "lookup_info")
+                    continue;
+                string rawArgs = tc["function"]?["arguments"]?.ToString() ?? "{}";
+                JObject args;
+                try { args = string.IsNullOrWhiteSpace(rawArgs) ? new JObject() : JObject.Parse(rawArgs); }
+                catch { args = new JObject(); }
+
+                TranslateActionTool(fnName, args, localPlayerId, localPlayerName, plannedTasks, plannedSpecs, ref cancelExisting, summaryParts);
+                if (plannedTasks.Count >= 1)
+                    break;
+            }
+        }
+
+        var res = new BrainPlanResult
+        {
+            Success = plannedTasks.Count > 0,
+            IsAutonomousPlay = true,
+            ChatReply = content,
+            TokenMilestoneAlert = milestoneAlert
+        };
+        res.Tasks.AddRange(plannedTasks);
+        res.TaskSpecs.AddRange(plannedSpecs);
+        return res;
+    }
+
     private static bool LooksLikeAppendInstruction(string instruction)
     {
         string s = (instruction ?? string.Empty).Trim();
@@ -1043,6 +1194,34 @@ public sealed class DeepSeekClient
                 break;
             }
 
+            case "deliver_bundles":
+            {
+                AddTracked(new DeliverBundlesSkill());
+                summaryParts.Add("deliver_bundles()");
+                break;
+            }
+
+            case "geode_and_museum":
+            {
+                AddTracked(new GeodeAndMuseumSkill());
+                summaryParts.Add("geode_and_museum()");
+                break;
+            }
+
+            case "socialize":
+            {
+                string modeStr = (args["mode"]?.ToString() ?? "auto").Trim().ToLowerInvariant();
+                SocialMode mode = modeStr switch
+                {
+                    "birthday" or "gift" or "birthday_gift" or "送礼" => SocialMode.BirthdayGift,
+                    "hangout" or "saloon" or "chat" or "逛街" or "酒吧" => SocialMode.TownHangout,
+                    _ => SocialMode.Auto
+                };
+                AddTracked(new SocializeSkill(mode));
+                summaryParts.Add($"socialize({mode})");
+                break;
+            }
+
             default:
                 break;
         }
@@ -1316,6 +1495,15 @@ public sealed class DeepSeekClient
             }, Array.Empty<string>()),
 
             ToolDef("setup_mine_camp", "Set up a Mine-side sleeping spot: checks existing Mine lobby Bed or Mountain Tent, grabs or crafts a native 1.6 Tent Kit if available, pitches it outside the Mine entrance on Mountain, or explains multi-step options if Tent Kit is not yet unlocked.", new JObject(), Array.Empty<string>()),
+
+            ToolDef("deliver_bundles", "Check unlocked Community Center bundles, pull ready items from Farm/Home chests via NetMutex, walk to the Community Center scrolls, donate items natively, and claim unlocked bundle rewards!", new JObject(), Array.Empty<string>()),
+
+            ToolDef("geode_and_museum", "Pull geodes and un-donated artifacts/minerals from Farm/Home chests, crack geodes at Clint's Blacksmith (9:00-16:00, 25g each), then donate new artifacts/minerals at Gunther's Museum (8:00-18:00) and claim all unlocked Museum rewards!", new JObject(), Array.Empty<string>()),
+
+            ToolDef("socialize", "Socialize with Pelican Town villagers: deliver Loved/Liked gifts from bag/chests to today's birthday villager, or hang out in Town / evening Saloon to greet villagers and gain friendship.", new JObject
+            {
+                ["mode"] = new JObject { ["type"] = "string", ["description"] = "auto (birthday gift if available else hangout), birthday_gift, or hangout." }
+            }, Array.Empty<string>()),
 
             ToolDef("lookup_info", "Look up Stardew Valley game data (fish location/time/season, ore floors, item info) or Stardew Wiki when unsure.", new JObject
             {

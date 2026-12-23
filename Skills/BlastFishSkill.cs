@@ -276,7 +276,7 @@ public sealed class BlastFishSkill : IBotTask
             ? $"去威利渔具店买 {qty} 个炸鱼水雷"
             : $"去威利渔具店买 {qty} 个炸鱼水雷并开始{(_multiEnvironment ? "多环境" : LocationGraph.FormatDisplayName(_requestedLocation!))}炸鱼";
 
-        ctx.Spending.RequestApproval(
+        bool autoGo = ctx.Spending.RequestApproval(
             purpose: purpose,
             costGold: totalCost,
             resourceStatus: $"单价 {unitPrice}g × {qty} 个，当前金币 {Game1.player.Money:N0}g",
@@ -288,7 +288,9 @@ public sealed class BlastFishSkill : IBotTask
                 approvedToBuy: true),
             ctx: ctx);
 
-        return TaskTickResult.Completed($"已发花钱请示（买 {qty} 个炸鱼水雷共 {totalCost:N0}g），等你回复 {pfx} 同意 就去买！");
+        return TaskTickResult.Completed(autoGo
+            ? $"正在直接去威利店买 {qty} 个炸鱼水雷（{totalCost:N0}g）"
+            : $"已发花钱请示（买 {qty} 个炸鱼水雷共 {totalCost:N0}g），等你回复 {pfx} 同意 就去买！");
     }
 
     private TaskTickResult TickTravelToFishShop(BotContext ctx)

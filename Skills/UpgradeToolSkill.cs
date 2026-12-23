@@ -314,18 +314,20 @@ public sealed class UpgradeToolSkill : IBotTask
             return TaskTickResult.Running();
         }
 
-        // 6. Both materials AND money ready -> STRICT SPENDING APPROVAL GATE!
+        // 6. Both materials AND money ready -> auto-execute directly (or ask approval if enabled)!
         if (!_approvedToSpend)
         {
             string targetKey = _spec.ToolTypeKey;
-            ctx.Spending.RequestApproval(
+            bool autoGo = ctx.Spending.RequestApproval(
                 purpose: $"去铁匠铺把【{_spec.ToolNameZh}】升级到{_spec.TierNameZh}级",
                 costGold: _spec.CostGold,
                 resourceStatus: $"5块{_spec.BarNameZh}已备齐",
                 createApprovedTask: () => new UpgradeToolSkill(targetKey, approvedToSpend: true),
                 ctx: ctx);
 
-            return TaskTickResult.Completed($"升级【{_spec.ToolNameZh}】材料和资金全齐啦，等你回复 {pfx} 同意 就去铁匠铺！");
+            return TaskTickResult.Completed(autoGo
+                ? $"材料资金齐备，直接出发去铁匠铺升级【{_spec.ToolNameZh}】！"
+                : $"升级【{_spec.ToolNameZh}】材料和资金全齐啦，等你回复 {pfx} 同意 就去铁匠铺！");
         }
 
         // 7. Approved to spend -> check Clint opening hours

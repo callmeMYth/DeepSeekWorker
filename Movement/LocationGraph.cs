@@ -82,6 +82,15 @@ public sealed class LocationGraph
         ["沙漠"] = "Desert",
         ["saloon"] = "Saloon",
         ["酒馆"] = "Saloon",
+        ["酒吧"] = "Saloon",
+        ["星之果实餐吧"] = "Saloon",
+        ["communitycenter"] = "CommunityCenter",
+        ["社区中心"] = "CommunityCenter",
+        ["献祭"] = "CommunityCenter",
+        ["archaeologyhouse"] = "ArchaeologyHouse",
+        ["博物馆"] = "ArchaeologyHouse",
+        ["图书馆"] = "ArchaeologyHouse",
+        ["冈瑟"] = "ArchaeologyHouse",
         ["jojamart"] = "JojaMart",
         ["joja"] = "JojaMart"
     };
@@ -138,6 +147,9 @@ public sealed class LocationGraph
             "adventureguild" => "探险家公会(AdventureGuild)",
             "desert" => "沙漠(Desert)",
             "saloon" => "星之果实餐吧(Saloon)",
+            "communitycenter" => "社区中心(CommunityCenter)",
+            "archaeologyhouse" => "博物馆(ArchaeologyHouse)",
+            "jojamart" => "Joja超市(JojaMart)",
             _ => resolved.StartsWith("UndergroundMine", StringComparison.OrdinalIgnoreCase)
                 ? $"矿洞{resolved.Substring("UndergroundMine".Length)}层"
                 : resolved

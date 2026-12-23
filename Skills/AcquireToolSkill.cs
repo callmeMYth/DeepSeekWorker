@@ -169,13 +169,15 @@ public sealed class AcquireToolSkill : IBotTask
 
             if (!_approvedToBuy)
             {
-                ctx.Spending.RequestApproval(
+                bool autoGo = ctx.Spending.RequestApproval(
                     purpose: $"去海边渔具店向威利购买属于我的【{rodName}】",
                     costGold: rodCost,
                     resourceStatus: Game1.Date.TotalDays < 1 ? "今天第1天暂未收到威利送杆信" : "威利免费鱼竿已领过且不在我个人工具箱",
                     createApprovedTask: () => new AcquireToolSkill("fishingrod", approvedToBuy: true),
                     ctx: ctx);
-                return TaskTickResult.Completed($"已请示是否购买【{rodName}】（{rodCost}g），等待回复 {ctx.Config.TriggerPrefix} 同意");
+                return TaskTickResult.Completed(autoGo
+                    ? $"正在直接去买【{rodName}】（{rodCost}g）"
+                    : $"已请示是否购买【{rodName}】（{rodCost}g），等待回复 {ctx.Config.TriggerPrefix} 同意");
             }
 
             _phase = Phase.BuyAtFishShop;

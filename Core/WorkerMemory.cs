@@ -973,6 +973,59 @@ public sealed class WorkerMemory
             : $"自动饮食清单：{baseDiet}（默认绝不乱吃鱼；发 a 吃/喝 <食物名> 可立刻吃任意指定食物，发 a 允许吃 <食物名> 可加入自动口粮）";
     }
 
+    // ==================== PERSONAL PROGRESSION GOALS (AUTONOMOUS PLAYER FEEL) ====================
+
+    public List<string> BuildLivePersonalGoals()
+    {
+        var goals = new List<string>();
+        Farmer? p = Game1.player;
+        if (p == null)
+            return goals;
+
+        // 1. Finished tool waiting at Clint's
+        if (p.toolBeingUpgraded.Value != null && p.daysLeftForToolUpgrade.Value <= 0)
+            goals.Add($"去铁匠铺免费领回升级完工的【{p.toolBeingUpgraded.Value.DisplayName}】");
+
+        // 2. Community Center bundle items already ready in chests/bag
+        if (Skills.DeliverBundlesSkill.HasDeliverableBundleItems(this))
+            goals.Add("把背包/箱子已有材料送去社区中心交收集包");
+
+        // 3. Geodes to crack / un-donated artifacts / museum rewards
+        if (Skills.GeodeAndMuseumSkill.HasWorkToDoNow(this))
+            goals.Add("去铁匠铺敲晶球并去博物馆捐献新文物领奖");
+
+        // 4. Today's birthday villager with gift ready
+        if (Skills.SocializeSkill.HasBirthdayGiftOpportunity(this, out string bdayName))
+            goals.Add($"给今天过生日的【{bdayName}】送上生日礼物");
+
+        // 5. Mine progression milestone (next 20-floor stop up to 120)
+        int depth = Skills.MineSkill.GetUnlockedMineDepth();
+        if (depth < 120)
+        {
+            int nextGoalFloor = Math.Min(120, ((depth / 20) + 1) * 20);
+            goals.Add($"推进矿洞至第 {nextGoalFloor} 层（当前已解锁 {depth} 层）");
+        }
+
+        // 6. Tool upgrade ambition when carrying base/copper tools
+        int pickSlot = InventoryHelper.FindBestPickaxeSlot();
+        if (pickSlot >= 0 && p.Items[pickSlot] is Pickaxe pick && pick.UpgradeLevel < 2 && p.toolBeingUpgraded.Value == null)
+            goals.Add($"攒矿并升级镐子到 {(pick.UpgradeLevel == 0 ? "铜" : "铁")}级");
+
+        // 7. Evening socializing
+        if (Game1.timeOfDay >= 1800 && Game1.timeOfDay < 2130)
+            goals.Add("晚上去星之果实餐吧逛逛和村民聊天刷好感");
+
+        return goals;
+    }
+
+    public string FormatPersonalGoalsSummary()
+    {
+        var goals = BuildLivePersonalGoals();
+        return goals.Count > 0
+            ? $"我当前的小目标：{string.Join(" | ", goals.Select((g, i) => $"({i + 1}){g}"))}"
+            : "当前前期大目标都推进得很顺利，准备继续酿酒/钓鱼/下矿攒资源！";
+    }
+
     private Dictionary<string, WorkerProfileMemory> LoadAll()
     {
         try
